@@ -9,8 +9,13 @@ pub async fn update_vehicle_location(
     state: web::Data<AppState>,
     payload: web::Json<LocationUpdate>,
 ) -> Result<HttpResponse, AppError> {
+    let started = std::time::Instant::now();
+
     let update = payload.into_inner();
-    update.validate()?;
+    if let Err(error) = update.validate() {
+        state.metrics.http_observe(started.elapsed(), true);
+        return Err(error);
+    }
 
     let trip_id = update.trip_id.clone();
     let vehicle_id = update.vehicle_id.clone();
@@ -30,9 +35,15 @@ pub async fn update_vehicle_location(
         publisher::store_vehicle_location(&state, &vehicle_id, &driver_id, lat, lon, &time).await?;
     }
 
+    let duration = started.elapsed();
+    state.metrics.http_observe(duration, false);
+
+    let millis = duration.as_millis();
+
     Ok(HttpResponse::Ok().json(serde_json::json!({
         "success": true,
         "tripId": trip_id,
-        "receivers": receivers
+        "receivers": receivers,
+        "duration": millis
     })))
 }

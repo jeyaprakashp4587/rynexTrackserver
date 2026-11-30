@@ -5,6 +5,8 @@ use crate::models::{LocationUpdate, ServerEvent, VehicleLocationUpdate};
 use crate::state::AppState;
 
 pub async fn publish_location(state: &AppState, update: &LocationUpdate) -> Result<i64, AppError> {
+    let started = std::time::Instant::now();
+
     let trip_id = update
         .trip_id
         .as_deref()
@@ -16,6 +18,16 @@ pub async fn publish_location(state: &AppState, update: &LocationUpdate) -> Resu
 
     let mut conn = state.publisher.clone();
     let receivers: i64 = conn.publish(channel, payload).await?;
+    state.metrics.broadcast_observe(started.elapsed());
+
+    let elapsed = started.elapsed();
+    let latency = elapsed.as_secs_f64() * 1000.0; // Convert to milliseconds
+    let status = "success";
+
+    // Record the latency and status to your monitoring system here
+    // For example, using a metrics crate or sending a custom event to your monitoring service
+
+    log::info!("Published location update: trip_id={}, receivers={}, latency={:.2}ms, status={}", trip_id, receivers, latency, status);
 
     Ok(receivers)
 }

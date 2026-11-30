@@ -52,6 +52,7 @@ pub async fn run(
             incoming = stream.next() => match incoming {
                 Some(Ok(Message::Ping(bytes))) => {
                     last_heartbeat = Instant::now();
+                    state.metrics.websocket_ping();
                     if session.pong(&bytes).await.is_err() {
                         break None;
                     }
@@ -60,6 +61,7 @@ pub async fn run(
                     last_heartbeat = Instant::now();
                 }
                 Some(Ok(Message::Text(text))) => {
+                    state.metrics.websocket_message();
                     last_heartbeat = Instant::now();
 
                     // Check message rate limit
@@ -155,6 +157,8 @@ pub async fn run(
             }
         }
     };
+
+    state.metrics.websocket_disconnected();
 
     // Clean up room memberships when connection closes
     if let SessionAuth::Authenticated { user_id, .. } = &auth {
@@ -268,6 +272,7 @@ async fn handle_client_message(
                 }
                 ClientMessage::Typed(TypedClientMessage::JoinTrip { trip_id }) => {
                     if state.rooms.join_trip(&trip_id, user_id) {
+                        state.metrics.trip_join();
                         Ok(Some(
                             ServerEvent::TripJoined {
                                 trip_id: &trip_id,
@@ -280,6 +285,7 @@ async fn handle_client_message(
                 }
                 ClientMessage::Typed(TypedClientMessage::LeaveTrip { trip_id }) => {
                     state.rooms.leave_trip(&trip_id, user_id);
+                    state.metrics.trip_leave();
                     Ok(Some(
                         ServerEvent::TripLeft {
                             trip_id: &trip_id,

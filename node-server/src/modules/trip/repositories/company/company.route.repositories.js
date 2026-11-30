@@ -13,13 +13,12 @@ export const createCompanyRoute = async (payload) => {
   return created;
 };
 export const updateReceipientStatus = async (payload) => {
-  const { routeId, userId, recipientId, status } = payload;
+  const { routeId, recipientId, status } = payload;
 
   const updated = await companyRoutes.findOneAndUpdate(
     {
       _id: routeId,
       "recipients.userId": recipientId,
-      createdBy: userId,
     },
     {
       $set: {

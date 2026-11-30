@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod errors;
 mod handlers;
+mod metrics;
 mod models;
 mod services;
 mod socket;

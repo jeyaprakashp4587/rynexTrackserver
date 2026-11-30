@@ -86,4 +86,8 @@ impl RoomManager {
             self.send_to_user(user_id, payload);
         }
     }
+
+    pub fn trip_room_count(&self) -> usize {
+        self.trip_rooms.len()
+    }
 }

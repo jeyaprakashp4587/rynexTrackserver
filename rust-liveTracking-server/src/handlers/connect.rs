@@ -52,12 +52,14 @@ pub async fn connect(
         ) {
             Ok(c) => c,
             Err(err) => {
+                state.metrics.websocket_failed();
                 log::warn!("WebSocket handshake auth failed: {:?}", err);
                 return Err(err.into());
             }
         };
 
         if let Err(err) = validate_driver_role(&claims) {
+            state.metrics.websocket_failed();
             log::warn!("WebSocket handshake role check failed: {:?}", err);
             return Err(err.into());
         }
@@ -76,6 +78,7 @@ pub async fn connect(
         );
 
         state.rooms.join_user(&user_id, session_id, tx.clone());
+        state.metrics.websocket_connected();
         state
             .rooms
             .send_to_user(&user_id, &ServerEvent::Connected { user_id: &user_id }.to_json());
@@ -96,6 +99,7 @@ pub async fn connect(
             tx,
         ));
     } else {
+        state.metrics.websocket_connected();
         // Unauthenticated connection: client must send auth frame within 5 seconds
         log::info!(
             "socket connected (unauthenticated, awaiting auth packet): sessionId={}",
