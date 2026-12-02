@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
-    auth::{validate_driver_role, verify_jwt},
+    auth::verify_jwt,
     models::ServerEvent,
     socket::session::{self, SessionAuth},
     state::AppState,
@@ -67,10 +67,8 @@ pub async fn connect(
             state.settings.auth.jwt_issuer.as_deref(),
             state.settings.auth.jwt_audience.as_deref(),
         )?;
-        validate_driver_role(&claims)?;
 
         let user_id = claims.user_id.clone();
-        let role = claims.role.clone();
         let exp_instant = Instant::now()
             + Duration::from_secs(claims.seconds_until_expiration());
 
@@ -81,8 +79,8 @@ pub async fn connect(
             &ServerEvent::Connected { user_id: &user_id }.to_json(),
         );
 
-        tracing::info!(%user_id, %role, %session_id, "authenticated websocket connected");
-        SessionAuth::Authenticated { user_id, role, exp_instant }
+        tracing::info!(%user_id, %session_id, "authenticated websocket connected");
+        SessionAuth::Authenticated { user_id, exp_instant }
     } else {
         state.metrics.websocket_connected();
         SessionAuth::Unauthenticated {
