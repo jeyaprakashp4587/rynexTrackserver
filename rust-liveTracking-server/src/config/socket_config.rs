@@ -35,7 +35,7 @@ impl SocketConfig {
             heartbeat_interval: Duration::from_secs(secs("WS_HEARTBEAT_SECS", 5)),
             client_timeout: Duration::from_secs(secs("WS_CLIENT_TIMEOUT_SECS", 20)),
             // A bounded queue prevents a slow mobile network from consuming unbounded RAM.
-            outbound_queue_capacity: positive_usize("WS_OUTBOUND_QUEUE_CAPACITY", 32),
+            outbound_queue_capacity: positive_usize("WS_OUTBOUND_QUEUE_CAPACITY", 8),
             // Hard cap protects file descriptors, task state and per-socket buffers.
             max_connections: positive_usize("WS_MAX_CONNECTIONS", 512),
             // Bounds the number of concurrent Redis write/publish operations spawned by GPS events.
