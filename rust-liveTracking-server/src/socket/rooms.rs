@@ -8,6 +8,9 @@ use uuid::Uuid;
 /// memory indefinitely; saturated queues drop this best-effort event instead.
 pub type SessionSender = Sender<String>;
 
+// Protect the bounded queues from unexpectedly large Redis Pub/Sub payloads.
+const MAX_OUTBOUND_MESSAGE_BYTES: usize = 16 * 1024;
+
 #[derive(Default)]
 pub struct RoomManager {
     user_rooms: DashMap<String, HashMap<Uuid, SessionSender>>,
