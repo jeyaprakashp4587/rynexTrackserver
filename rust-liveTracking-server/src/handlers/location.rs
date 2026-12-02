@@ -23,6 +23,12 @@ pub async fn update_vehicle_location(
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let started = Instant::now();
 
+    // Apply the same bounded work budget to the legacy HTTP ingestion path.
+    // This permit is released automatically after the Redis operations complete.
+    let _job_permit = state.location_slots.clone()
+        .try_acquire_owned()
+        .map_err(|_| AuthError::RateLimitExceeded)?;
+
     // This legacy HTTP endpoint is now authenticated. Never trust driverId from
     // the request body as identity; the signed JWT is the source of truth.
     let token = headers
