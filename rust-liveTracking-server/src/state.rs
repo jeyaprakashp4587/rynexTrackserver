@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use redis::{aio::ConnectionManager, Client, RedisResult};
-use tokio::sync::Semaphore;\nuse dashmap::DashMap;\nuse tokio::time::Instant;
+use tokio::sync::Semaphore;
+use dashmap::DashMap;
+use tokio::time::Instant;
 
 use crate::config::Settings;
 use crate::metrics::Metrics;
@@ -19,7 +21,10 @@ pub struct AppState {
     pub connection_slots: Arc<Semaphore>,
     /// Location tasks must acquire a permit before spawning. This is a strict upper
     /// bound on concurrent Redis work, rather than an unbounded backlog of Tokio tasks.
-    pub location_slots: Arc<Semaphore>,\n    /// Short-lived authorization cache: one Redis assignment lookup per driver/trip\n    /// per lease, rather than one or two lookups for every GPS packet.\n    pub trip_authorization_cache: Arc<DashMap<(String, String), Instant>>,
+    pub location_slots: Arc<Semaphore>,
+    /// Short-lived authorization cache: one Redis assignment lookup per driver/trip
+    /// per lease, rather than one or two lookups for every GPS packet.
+    pub trip_authorization_cache: Arc<DashMap<(String, String), Instant>>,
 }
 
 impl AppState {
@@ -37,7 +42,8 @@ impl AppState {
             publisher,
             metrics: Arc::new(Metrics::new()),
             connection_slots: Arc::new(Semaphore::new(max_connections)),
-            location_slots: Arc::new(Semaphore::new(max_location_jobs)),\n            trip_authorization_cache: Arc::new(DashMap::new()),
+            location_slots: Arc::new(Semaphore::new(max_location_jobs)),
+            trip_authorization_cache: Arc::new(DashMap::new()),
         })
     }
 }
