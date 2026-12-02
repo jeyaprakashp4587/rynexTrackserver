@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use axum::{
     extract::{ws::WebSocketUpgrade, Query, State},
-    http::{header::AUTHORIZATION, HeaderMap},
-    response::Response,
+    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -32,6 +32,22 @@ pub async fn connect(
     Query(query): Query<ConnectQuery>,
     State(state): State<AppState>,
 ) -> Result<Response, crate::auth::AuthError> {
+    // Acquire a connection permit before upgrading. The permit is moved into the
+    // session task and released automatically when that socket disconnects.
+    let connection_permit = match state.connection_slots.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({
+                    "success": false,
+                    "error": "WebSocket capacity reached; retry shortly"
+                })),
+            )
+                .into_response());
+        }
+    };
+
     let header_token = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -39,7 +55,10 @@ pub async fn connect(
 
     let token = query.token.or(query.auth_token).or(header_token);
     let session_id = Uuid::new_v4();
-    let (tx, rx) = mpsc::unbounded_channel::<String>();
+
+    // Bounded channel applies backpressure between Redis room fanout and each
+    // socket writer. Capacity is configurable; the default is intentionally small.
+    let (tx, rx) = mpsc::channel::<String>(state.settings.socket.outbound_queue_capacity);
 
     let initial_auth = if let Some(token) = token {
         let claims = verify_jwt(
@@ -72,6 +91,15 @@ pub async fn connect(
     };
 
     Ok(ws.on_upgrade(move |socket| async move {
-        session::run(state, initial_auth, session_id, socket, rx, tx).await;
+        session::run(
+            state,
+            initial_auth,
+            session_id,
+            socket,
+            rx,
+            tx,
+            connection_permit,
+        )
+        .await;
     }))
 }
