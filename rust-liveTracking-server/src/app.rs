@@ -15,6 +15,14 @@ pub fn router(state: AppState) -> Router {
         )
         // Location JSON payloads are tiny; reject oversized bodies before parsing.
         .layer(DefaultBodyLimit::max(16 * 1024))
-        .layer(TraceLayer::new_for_http())
+        // Log only the URL path, never the query string: older mobile clients may
+        // still send a JWT as a query parameter, and access logs must not leak it.
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
+            tracing::info_span!(
+                "http_request",
+                method = %request.method(),
+                path = %request.uri().path()
+            )
+        }))
         .with_state(state)
 }
