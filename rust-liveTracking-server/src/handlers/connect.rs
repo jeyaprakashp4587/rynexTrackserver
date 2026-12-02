@@ -90,7 +90,12 @@ pub async fn connect(
         }
     };
 
-    Ok(ws.on_upgrade(move |socket| async move {
+    // Tracking messages are small JSON packets. Explicit frame/message limits prevent
+    // clients from forcing large allocations on this memory-constrained service.
+    Ok(ws
+        .max_message_size(16 * 1024)
+        .max_frame_size(16 * 1024)
+        .on_upgrade(move |socket| async move {
         session::run(
             state,
             initial_auth,
