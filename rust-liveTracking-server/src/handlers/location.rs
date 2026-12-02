@@ -48,7 +48,7 @@ pub async fn update_vehicle_location(
     }
 
     if let Some(trip_id) = update.trip_id.as_deref() {
-        if !validate_driver_trip_assignment(&state, &claims.user_id, trip_id).await {
+        if !ensure_driver_trip_assignment(&state, &claims.user_id, trip_id).await {
             return Err(AuthError::Unauthorized("driver is not assigned to this trip".into()).into());
         }
     }
