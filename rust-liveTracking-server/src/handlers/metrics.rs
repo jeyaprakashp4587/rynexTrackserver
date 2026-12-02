@@ -1,9 +1,13 @@
-use actix_web::{web, HttpResponse};
+use axum::{
+    body::Body,
+    extract::State,
+    http::{header, Response, StatusCode},
+};
 use prometheus::{Encoder, TextEncoder};
 
 use crate::state::AppState;
 
-pub async fn metrics(state: web::Data<AppState>) -> HttpResponse {
+pub async fn metrics(State(state): State<AppState>) -> Response<Body> {
     state.metrics.update_room_count(state.rooms.trip_room_count());
 
     let encoder = TextEncoder::new();
@@ -11,9 +15,14 @@ pub async fn metrics(state: web::Data<AppState>) -> HttpResponse {
     let mut body = Vec::new();
 
     match encoder.encode(&metric_families, &mut body) {
-        Ok(_) => HttpResponse::Ok()
-            .insert_header(("Content-Type", encoder.format_type()))
-            .body(body),
-        Err(error) => HttpResponse::InternalServerError().body(error.to_string()),
+        Ok(()) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, encoder.format_type())
+            .body(Body::from(body))
+            .expect("valid metrics response"),
+        Err(error) => Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Body::from(error.to_string()))
+            .expect("valid metrics error response"),
     }
 }
