@@ -25,9 +25,3 @@ tokio-stream = "0.1"
 dashmap = "5.5"
 log = "0.4"
 prometheus = "0.14"
-
-[profile.dev]
-panic = "abort"
-
-[profile.release]
-panic = "abort"

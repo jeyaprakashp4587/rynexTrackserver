@@ -1,9 +1,10 @@
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures::{SinkExt, StreamExt};
 use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender},
+    sync::mpsc::{Receiver, Sender},
+    sync::OwnedSemaphorePermit,
     time::{Instant, MissedTickBehavior},
 };
 use uuid::Uuid;
@@ -28,8 +29,10 @@ pub async fn run(
     mut auth: SessionAuth,
     session_id: Uuid,
     socket: WebSocket,
-    mut rx: UnboundedReceiver<String>,
-    tx: UnboundedSender<String>,
+    mut rx: Receiver<String>,
+    tx: Sender<String>,
+    // Keeping this permit in scope caps total live sockets. It is released on every exit path.
+    _connection_permit: OwnedSemaphorePermit,
 ) {
     let (mut sink, mut stream) = socket.split();
     let config = state.settings.socket.clone();
@@ -153,7 +156,7 @@ async fn handle_client_message(
     state: &AppState,
     auth: &mut SessionAuth,
     session_id: Uuid,
-    tx: &UnboundedSender<String>,
+    tx: &Sender<String>,
     text: &str,
 ) -> Result<Option<String>, AuthError> {
     let msg = match serde_json::from_str::<ClientMessage>(text) {
@@ -222,6 +225,14 @@ async fn handle_client_message(
                     Ok(Some(ServerEvent::Connected { user_id }.to_json()))
                 }
                 ClientMessage::Typed(TypedClientMessage::JoinTrip { trip_id }) => {
+                    // Authorize once when joining. Subsequent GPS packets use the local
+                    // membership check below, avoiding two Redis reads per location update.
+                    if !ensure_driver_trip_assignment(state, user_id, &trip_id).await {
+                        return Err(AuthError::Unauthorized(
+                            "Driver is not assigned to the specified trip, or assignment could not be verified".into(),
+                        ));
+                    }
+
                     if state.rooms.join_trip(&trip_id, user_id) {
                         state.metrics.trip_join();
                         Ok(Some(ServerEvent::TripJoined { trip_id: &trip_id }.to_json()))
@@ -251,18 +262,29 @@ async fn handle_client_message(
                         return Err(AuthError::InvalidToken("Invalid location coordinates".into()));
                     }
 
-                    if let Some(trip_id) = trip_id.as_deref() {
-                        let assigned = validate_driver_trip_assignment(state, user_id, trip_id).await;
-                        if !assigned {
+                    if let Some(ref trip_id) = trip_id {
+                        if !state.rooms.is_user_in_trip(trip_id, user_id)
+                            || !ensure_driver_trip_assignment(state, user_id, trip_id).await
+                        {
                             return Err(AuthError::Unauthorized(
-                                "Driver is not assigned to the specified trip, or assignment could not be verified".into(),
+                                "Trip membership is missing or the driver assignment is no longer valid".into(),
                             ));
                         }
                     }
 
+                    // Do not spawn unlimited tasks under GPS bursts. If all worker
+                    // permits are occupied, reject this update so the client can retry
+                    // on its next GPS tick; older coordinates are not queued in RAM.
+                    let job_permit = state.location_slots.clone()
+                        .try_acquire_owned()
+                        .map_err(|_| AuthError::RateLimitExceeded)?;
+
                     let timestamp = time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
                     let state = state.clone();
                     tokio::spawn(async move {
+                        // The permit is intentionally held until Redis publish + HSET finish.
+                        let _job_permit = job_permit;
+
                         if let Some(trip_id) = trip_id {
                             let update = crate::models::LocationUpdate {
                                 trip_id: Some(trip_id.clone()),
@@ -291,21 +313,57 @@ async fn handle_client_message(
     }
 }
 
+/// Check a short-lived per-process authorization lease before querying Redis.
+/// The 15-second lease sharply reduces Redis traffic while bounding how long a
+/// removed assignment can remain usable on this instance. Redis failures fail closed.
+pub(crate) async fn ensure_driver_trip_assignment(
+    state: &AppState,
+    driver_user_id: &str,
+    trip_id: &str,
+) -> bool {
+    // Sweep expired entries periodically, not on every location packet. This keeps
+    // the cache bounded by active/recent trips without putting an O(n) scan on the hot path.
+    let sweep_tick = state.trip_auth_sweep_counter.fetch_add(1, Ordering::Relaxed);
+    if sweep_tick % 1024 == 0 {
+        let now = Instant::now();
+        state.trip_authorization_cache.retain(|_, expires_at| *expires_at > now);
+    }
 
+    let key = (driver_user_id.to_owned(), trip_id.to_owned());
+    if state.trip_authorization_cache
+        .get(&key)
+        .is_some_and(|expires_at| *expires_at > Instant::now())
+    {
+        return true;
+    }
+
+    if validate_driver_trip_assignment(state, driver_user_id, trip_id).await {
+        state.trip_authorization_cache.insert(
+            key,
+            Instant::now() + Duration::from_secs(15),
+        );
+        true
+    } else {
+        state.trip_authorization_cache.remove(&key);
+        false
+    }
+}
+
+/// Verify the canonical driver-side assignment record. We intentionally do not
+/// recursively search arbitrary trip JSON: finding a driver ID in a creator,
+/// audit, or historical field is not proof that the driver is assigned now.
+/// If the Node service uses a different canonical field, update this exact
+/// schema check together with the backend contract.
 async fn validate_driver_trip_assignment(
     state: &AppState,
     driver_user_id: &str,
     trip_id: &str,
 ) -> bool {
-    let mut connection = match state.redis_client.get_multiplexed_async_connection().await {
-        Ok(connection) => connection,
-        Err(error) => {
-            tracing::error!(%error, "cannot verify driver-trip assignment: Redis unavailable");
-            return false;
-        }
-    };
-
+    // Reuse the process-wide connection manager; avoid opening a Redis connection
+    // for each cache miss or reconnecting driver.
+    let mut connection = state.publisher.clone();
     let driver_key = format!("driver:user:{driver_user_id}");
+
     let driver_json: Option<String> = match redis::cmd("GET")
         .arg(&driver_key)
         .query_async(&mut connection)
@@ -318,45 +376,14 @@ async fn validate_driver_trip_assignment(
         }
     };
 
-    if let Some(raw) = driver_json {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let active_trip = value
+    driver_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| {
+            value
                 .get("activeTrip")
                 .and_then(|active| active.get("activeTripId"))
-                .and_then(serde_json::Value::as_str);
-            if active_trip == Some(trip_id) {
-                return true;
-            }
-        }
-    }
-
-    let trip_key = format!("trip_data:{trip_id}");
-    let trip_json: Option<String> = match redis::cmd("GET")
-        .arg(&trip_key)
-        .query_async(&mut connection)
-        .await
-    {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::error!(%error, "cannot read trip assignment from Redis");
-            return false;
-        }
-    };
-
-    trip_json
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .is_some_and(|value| json_contains_exact_string(&value, driver_user_id))
-}
-
-fn json_contains_exact_string(value: &serde_json::Value, expected: &str) -> bool {
-    match value {
-        serde_json::Value::String(candidate) => candidate == expected,
-        serde_json::Value::Array(items) => items
-            .iter()
-            .any(|item| json_contains_exact_string(item, expected)),
-        serde_json::Value::Object(fields) => fields
-            .values()
-            .any(|item| json_contains_exact_string(item, expected)),
-        _ => false,
-    }
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .is_some_and(|active_trip_id| active_trip_id == trip_id)
 }
