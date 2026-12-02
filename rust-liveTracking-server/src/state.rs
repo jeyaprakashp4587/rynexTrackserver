@@ -1,4 +1,7 @@
-use std::sync::{\n    atomic::AtomicUsize,\n    Arc,\n};
+use std::sync::{
+    atomic::AtomicUsize,
+    Arc,
+};
 
 use redis::{aio::ConnectionManager, Client, RedisResult};
 use tokio::sync::Semaphore;
@@ -24,7 +27,9 @@ pub struct AppState {
     pub location_slots: Arc<Semaphore>,
     /// Short-lived authorization cache: one Redis assignment lookup per driver/trip
     /// per lease, rather than one or two lookups for every GPS packet.
-    pub trip_authorization_cache: Arc<DashMap<(String, String), Instant>>,\n    /// Triggers occasional expiry sweeps so completed trips do not accumulate forever.\n    pub trip_auth_sweep_counter: Arc<AtomicUsize>,
+    pub trip_authorization_cache: Arc<DashMap<(String, String), Instant>>,
+    /// Triggers occasional expiry sweeps so completed trips do not accumulate forever.
+    pub trip_auth_sweep_counter: Arc<AtomicUsize>,
 }
 
 impl AppState {
@@ -43,7 +48,8 @@ impl AppState {
             metrics: Arc::new(Metrics::new()),
             connection_slots: Arc::new(Semaphore::new(max_connections)),
             location_slots: Arc::new(Semaphore::new(max_location_jobs)),
-            trip_authorization_cache: Arc::new(DashMap::new()),\n            trip_auth_sweep_counter: Arc::new(AtomicUsize::new(0)),
+            trip_authorization_cache: Arc::new(DashMap::new()),
+            trip_auth_sweep_counter: Arc::new(AtomicUsize::new(0)),
         })
     }
 }
