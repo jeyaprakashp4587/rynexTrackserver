@@ -7,7 +7,6 @@ use super::errors::AuthError;
 pub struct Claims {
     #[serde(rename = "userId")]
     pub user_id: String,
-    pub role: String,
     pub exp: usize,
     #[serde(default)]
     pub iat: Option<usize>,
@@ -18,11 +17,6 @@ pub struct Claims {
 }
 
 impl Claims {
-    pub fn is_driver_or_admin(&self) -> bool {
-        let role = self.role.trim().to_uppercase();
-        role == "DRIVER" || role == "ADMIN"
-    }
-
     pub fn seconds_until_expiration(&self) -> u64 {
         let now = chrono::Utc::now().timestamp() as usize;
         if self.exp > now {
@@ -88,17 +82,6 @@ pub fn verify_jwt(
     }
 }
 
-pub fn validate_driver_role(claims: &Claims) -> Result<(), AuthError> {
-    if claims.is_driver_or_admin() {
-        Ok(())
-    } else {
-        Err(AuthError::Unauthorized(format!(
-            "Role '{}' is not authorized for driver location tracking",
-            claims.role
-        )))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,7 +93,6 @@ mod tests {
     fn test_valid_jwt() {
         let claims = Claims {
             user_id: "driver_123".into(),
-            role: "DRIVER".into(),
             exp: (chrono::Utc::now().timestamp() + 3600) as usize,
             iat: Some(chrono::Utc::now().timestamp() as usize),
             iss: None,
@@ -126,8 +108,6 @@ mod tests {
 
         let verified = verify_jwt(&token, SECRET, None, None).unwrap();
         assert_eq!(verified.user_id, "driver_123");
-        assert_eq!(verified.role, "DRIVER");
-        assert!(validate_driver_role(&verified).is_ok());
     }
 
     #[test]
@@ -174,26 +154,4 @@ mod tests {
         assert!(matches!(result, Err(AuthError::InvalidSignature)));
     }
 
-    #[test]
-    fn test_unauthorized_role() {
-        let claims = Claims {
-            user_id: "user_456".into(),
-            role: "USER".into(),
-            exp: (chrono::Utc::now().timestamp() + 3600) as usize,
-            iat: None,
-            iss: None,
-            aud: None,
-        };
-
-        let token = encode(
-            &Header::default(),
-            &claims,
-            &EncodingKey::from_secret(SECRET.as_bytes()),
-        )
-        .unwrap();
-
-        let verified = verify_jwt(&token, SECRET, None, None).unwrap();
-        let role_result = validate_driver_role(&verified);
-        assert!(matches!(role_result, Err(AuthError::Unauthorized(_))));
-    }
 }

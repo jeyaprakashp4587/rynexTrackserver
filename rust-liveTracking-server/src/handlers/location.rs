@@ -8,7 +8,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::{
-    auth::{validate_driver_role, verify_jwt, AuthError},
+    auth::{verify_jwt, AuthError},
     errors::AppError,
     models::LocationUpdate,
     services::publisher,
@@ -41,7 +41,6 @@ pub async fn update_vehicle_location(
         state.settings.auth.jwt_issuer.as_deref(),
         state.settings.auth.jwt_audience.as_deref(),
     )?;
-    validate_driver_role(&claims)?;
 
     if update.resolved_driver_id() != Some(claims.user_id.as_str()) {
         return Err(AuthError::Unauthorized("driverId must match the authenticated user".into()).into());
