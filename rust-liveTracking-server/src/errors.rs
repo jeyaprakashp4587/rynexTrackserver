@@ -12,6 +12,8 @@ pub enum AppError {
     BadRequest(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("authentication error: {0}")]
+    Auth(#[from] crate::auth::AuthError),
     #[error("redis error: {0}")]
     Redis(#[from] redis::RedisError),
     #[error("serialization error: {0}")]
@@ -23,6 +25,7 @@ impl AppError {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Auth(error) => error.code().http_status(),
             Self::Redis(_) | Self::Serde(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
