@@ -1,5 +1,6 @@
-use actix_web::HttpResponse;
+use axum::Json;
+use serde_json::{json, Value};
 
-pub async fn health() -> HttpResponse {
-    HttpResponse::Ok().json(serde_json::json!({ "status": "ok" }))
+pub async fn health() -> Json<Value> {
+    Json(json!({ "status": "ok" }))
 }
