@@ -6,7 +6,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::{
-    auth::{validate_driver_role, verify_jwt, AuthError},
+    auth::{verify_jwt, AuthError},
     errors::AppError,
     models::{ServerEvent, TripRoomRequest},
     socket::session::ensure_driver_trip_assignment,
@@ -28,7 +28,6 @@ pub async fn join_trip_room(
         state.settings.auth.jwt_issuer.as_deref(),
         state.settings.auth.jwt_audience.as_deref(),
     )?;
-    validate_driver_role(&claims)?;
 
     let TripRoomRequest { user_id, trip_id } = payload;
     if user_id.trim().is_empty() || trip_id.trim().is_empty() {
