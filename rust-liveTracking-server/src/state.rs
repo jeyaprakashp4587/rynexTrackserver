@@ -25,7 +25,7 @@ impl AppState {
             rooms: Arc::new(RoomManager::new()),
             redis_client,
             publisher,
-            metrics: Arc::new(Metrics::default()),
+            metrics: Arc::new(Metrics::new()),
         })
     }
 }
