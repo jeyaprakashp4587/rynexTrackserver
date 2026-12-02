@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures::{SinkExt, StreamExt};
@@ -321,6 +321,14 @@ pub(crate) async fn ensure_driver_trip_assignment(
     driver_user_id: &str,
     trip_id: &str,
 ) -> bool {
+    // Sweep expired entries periodically, not on every location packet. This keeps
+    // the cache bounded by active/recent trips without putting an O(n) scan on the hot path.
+    let sweep_tick = state.trip_auth_sweep_counter.fetch_add(1, Ordering::Relaxed);
+    if sweep_tick % 1024 == 0 {
+        let now = Instant::now();
+        state.trip_authorization_cache.retain(|_, expires_at| *expires_at > now);
+    }
+
     let key = (driver_user_id.to_owned(), trip_id.to_owned());
     if state.trip_authorization_cache
         .get(&key)
