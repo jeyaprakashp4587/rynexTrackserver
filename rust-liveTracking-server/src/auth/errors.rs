@@ -41,6 +41,7 @@ impl AuthErrorCode {
     pub fn http_status(&self) -> StatusCode {
         match self {
             Self::Unauthorized => StatusCode::FORBIDDEN,
+            Self::RateLimitExceeded => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::UNAUTHORIZED,
         }
     }
