@@ -40,7 +40,7 @@ pub async fn join_trip_room(
     if user_id != claims.user_id {
         return Err(AuthError::Unauthorized("userId must match the authenticated user".into()).into());
     }
-    if !validate_driver_trip_assignment(&state, &claims.user_id, &trip_id).await {
+    if !ensure_driver_trip_assignment(&state, &claims.user_id, &trip_id).await {
         return Err(AuthError::Unauthorized("driver is not assigned to this trip".into()).into());
     }
 
