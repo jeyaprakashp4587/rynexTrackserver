@@ -349,24 +349,21 @@ pub(crate) async fn ensure_driver_trip_assignment(
     }
 }
 
-/// Redis errors fail closed. NOTE: the trip_data fallback currently recursively
-/// looks for the exact driver ID string because the canonical JSON schema is not
-/// documented in this repository. Replace this with explicit fields once the
-/// Node backend's stored trip schema is confirmed.
+/// Verify the canonical driver-side assignment record. We intentionally do not
+/// recursively search arbitrary trip JSON: finding a driver ID in a creator,
+/// audit, or historical field is not proof that the driver is assigned now.
+/// If the Node service uses a different canonical field, update this exact
+/// schema check together with the backend contract.
 async fn validate_driver_trip_assignment(
     state: &AppState,
     driver_user_id: &str,
     trip_id: &str,
 ) -> bool {
-    let mut connection = match state.redis_client.get_multiplexed_async_connection().await {
-        Ok(connection) => connection,
-        Err(error) => {
-            tracing::error!(%error, "cannot verify driver-trip assignment: Redis unavailable");
-            return false;
-        }
-    };
-
+    // Reuse the process-wide connection manager; avoid opening a Redis connection
+    // for each cache miss or reconnecting driver.
+    let mut connection = state.publisher.clone();
     let driver_key = format!("driver:user:{driver_user_id}");
+
     let driver_json: Option<String> = match redis::cmd("GET")
         .arg(&driver_key)
         .query_async(&mut connection)
@@ -379,45 +376,14 @@ async fn validate_driver_trip_assignment(
         }
     };
 
-    if let Some(raw) = driver_json {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let active_trip = value
+    driver_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| {
+            value
                 .get("activeTrip")
                 .and_then(|active| active.get("activeTripId"))
-                .and_then(serde_json::Value::as_str);
-            if active_trip == Some(trip_id) {
-                return true;
-            }
-        }
-    }
-
-    let trip_key = format!("trip_data:{trip_id}");
-    let trip_json: Option<String> = match redis::cmd("GET")
-        .arg(&trip_key)
-        .query_async(&mut connection)
-        .await
-    {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::error!(%error, "cannot read trip assignment from Redis");
-            return false;
-        }
-    };
-
-    trip_json
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .is_some_and(|value| json_contains_exact_string(&value, driver_user_id))
-}
-
-fn json_contains_exact_string(value: &serde_json::Value, expected: &str) -> bool {
-    match value {
-        serde_json::Value::String(candidate) => candidate == expected,
-        serde_json::Value::Array(items) => items
-            .iter()
-            .any(|item| json_contains_exact_string(item, expected)),
-        serde_json::Value::Object(fields) => fields
-            .values()
-            .any(|item| json_contains_exact_string(item, expected)),
-        _ => false,
-    }
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .is_some_and(|active_trip_id| active_trip_id == trip_id)
 }
