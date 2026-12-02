@@ -316,7 +316,7 @@ async fn handle_client_message(
 /// for the exact driver ID string because the canonical JSON schema is not yet
 /// documented in this repository; replace this fallback with explicit fields
 /// once the Node backend's stored trip schema is confirmed.
-async fn validate_driver_trip_assignment(
+pub(crate) async fn validate_driver_trip_assignment(
     state: &AppState,
     driver_user_id: &str,
     trip_id: &str,
