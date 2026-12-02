@@ -227,7 +227,7 @@ async fn handle_client_message(
                 ClientMessage::Typed(TypedClientMessage::JoinTrip { trip_id }) => {
                     // Authorize once when joining. Subsequent GPS packets use the local
                     // membership check below, avoiding two Redis reads per location update.
-                    if !validate_driver_trip_assignment(state, user_id, &trip_id).await {
+                    if !ensure_driver_trip_assignment(state, user_id, &trip_id).await {
                         return Err(AuthError::Unauthorized(
                             "Driver is not assigned to the specified trip, or assignment could not be verified".into(),
                         ));
@@ -263,9 +263,11 @@ async fn handle_client_message(
                     }
 
                     if let Some(ref trip_id) = trip_id {
-                        if !state.rooms.is_user_in_trip(trip_id, user_id) {
+                        if !state.rooms.is_user_in_trip(trip_id, user_id)
+                            || !ensure_driver_trip_assignment(state, user_id, trip_id).await
+                        {
                             return Err(AuthError::Unauthorized(
-                                "Join and authorize the trip before publishing its location".into(),
+                                "Trip membership is missing or the driver assignment is no longer valid".into(),
                             ));
                         }
                     }
@@ -311,12 +313,39 @@ async fn handle_client_message(
     }
 }
 
-/// Assignment is checked at trip-join time, not for every GPS message. Redis
-/// errors fail closed. NOTE: the trip_data fallback currently recursively looks
-/// for the exact driver ID string because the canonical JSON schema is not yet
-/// documented in this repository; replace this fallback with explicit fields
-/// once the Node backend's stored trip schema is confirmed.
-pub(crate) async fn validate_driver_trip_assignment(
+/// Check a short-lived per-process authorization lease before querying Redis.
+/// The 15-second lease sharply reduces Redis traffic while bounding how long a
+/// removed assignment can remain usable on this instance. Redis failures fail closed.
+pub(crate) async fn ensure_driver_trip_assignment(
+    state: &AppState,
+    driver_user_id: &str,
+    trip_id: &str,
+) -> bool {
+    let key = (driver_user_id.to_owned(), trip_id.to_owned());
+    if state.trip_authorization_cache
+        .get(&key)
+        .is_some_and(|expires_at| *expires_at > Instant::now())
+    {
+        return true;
+    }
+
+    if validate_driver_trip_assignment(state, driver_user_id, trip_id).await {
+        state.trip_authorization_cache.insert(
+            key,
+            Instant::now() + Duration::from_secs(15),
+        );
+        true
+    } else {
+        state.trip_authorization_cache.remove(&key);
+        false
+    }
+}
+
+/// Redis errors fail closed. NOTE: the trip_data fallback currently recursively
+/// looks for the exact driver ID string because the canonical JSON schema is not
+/// documented in this repository. Replace this with explicit fields once the
+/// Node backend's stored trip schema is confirmed.
+async fn validate_driver_trip_assignment(
     state: &AppState,
     driver_user_id: &str,
     trip_id: &str,
