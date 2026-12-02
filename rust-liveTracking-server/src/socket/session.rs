@@ -251,6 +251,15 @@ async fn handle_client_message(
                         return Err(AuthError::InvalidToken("Invalid location coordinates".into()));
                     }
 
+                    if let Some(trip_id) = trip_id.as_deref() {
+                        let assigned = validate_driver_trip_assignment(state, user_id, trip_id).await;
+                        if !assigned {
+                            return Err(AuthError::Unauthorized(
+                                "Driver is not assigned to the specified trip, or assignment could not be verified".into(),
+                            ));
+                        }
+                    }
+
                     let timestamp = time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
                     let state = state.clone();
                     tokio::spawn(async move {
@@ -279,5 +288,75 @@ async fn handle_client_message(
                 }
             }
         }
+    }
+}
+
+
+async fn validate_driver_trip_assignment(
+    state: &AppState,
+    driver_user_id: &str,
+    trip_id: &str,
+) -> bool {
+    let mut connection = match state.redis_client.get_multiplexed_async_connection().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            tracing::error!(%error, "cannot verify driver-trip assignment: Redis unavailable");
+            return false;
+        }
+    };
+
+    let driver_key = format!("driver:user:{driver_user_id}");
+    let driver_json: Option<String> = match redis::cmd("GET")
+        .arg(&driver_key)
+        .query_async(&mut connection)
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::error!(%error, "cannot read driver assignment from Redis");
+            return false;
+        }
+    };
+
+    if let Some(raw) = driver_json {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let active_trip = value
+                .get("activeTrip")
+                .and_then(|active| active.get("activeTripId"))
+                .and_then(serde_json::Value::as_str);
+            if active_trip == Some(trip_id) {
+                return true;
+            }
+        }
+    }
+
+    let trip_key = format!("trip_data:{trip_id}");
+    let trip_json: Option<String> = match redis::cmd("GET")
+        .arg(&trip_key)
+        .query_async(&mut connection)
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::error!(%error, "cannot read trip assignment from Redis");
+            return false;
+        }
+    };
+
+    trip_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .is_some_and(|value| json_contains_exact_string(&value, driver_user_id))
+}
+
+fn json_contains_exact_string(value: &serde_json::Value, expected: &str) -> bool {
+    match value {
+        serde_json::Value::String(candidate) => candidate == expected,
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|item| json_contains_exact_string(item, expected)),
+        serde_json::Value::Object(fields) => fields
+            .values()
+            .any(|item| json_contains_exact_string(item, expected)),
+        _ => false,
     }
 }
