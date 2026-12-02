@@ -1,17 +1,16 @@
-use actix_web::{web, HttpResponse};
+use std::time::Instant;
 
-use crate::errors::AppError;
-use crate::models::LocationUpdate;
-use crate::services::publisher;
-use crate::state::AppState;
+use axum::{extract::State, http::StatusCode, Json};
+use serde_json::{json, Value};
+
+use crate::{errors::AppError, models::LocationUpdate, services::publisher, state::AppState};
 
 pub async fn update_vehicle_location(
-    state: web::Data<AppState>,
-    payload: web::Json<LocationUpdate>,
-) -> Result<HttpResponse, AppError> {
-    let started = std::time::Instant::now();
+    State(state): State<AppState>,
+    Json(update): Json<LocationUpdate>,
+) -> Result<(StatusCode, Json<Value>), AppError> {
+    let started = Instant::now();
 
-    let update = payload.into_inner();
     if let Err(error) = update.validate() {
         state.metrics.http_observe(started.elapsed(), true);
         return Err(error);
@@ -24,9 +23,8 @@ pub async fn update_vehicle_location(
     let lon = update.resolved_lon().unwrap_or_default();
     let time = update.resolved_time().unwrap_or("0").to_string();
 
-    let receivers = if let Some(_) = trip_id.clone() {
-        let trip_update = update.clone();
-        publisher::publish_location(&state, &trip_update).await?
+    let receivers = if update.has_trip() {
+        publisher::publish_location(&state, &update).await?
     } else {
         0
     };
@@ -38,12 +36,13 @@ pub async fn update_vehicle_location(
     let duration = started.elapsed();
     state.metrics.http_observe(duration, false);
 
-    let millis = duration.as_millis();
-
-    Ok(HttpResponse::Ok().json(serde_json::json!({
-        "success": true,
-        "tripId": trip_id,
-        "receivers": receivers,
-        "duration": millis
-    })))
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "success": true,
+            "tripId": trip_id,
+            "receivers": receivers,
+            "duration": duration.as_millis()
+        })),
+    ))
 }

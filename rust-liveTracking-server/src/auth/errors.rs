@@ -1,5 +1,10 @@
-use actix_web::{http::StatusCode, HttpResponse, ResponseError};
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,19 +28,19 @@ pub enum AuthErrorCode {
 impl AuthErrorCode {
     pub fn as_str(&self) -> &'static str {
         match self {
-            AuthErrorCode::TokenMissing => "AUTH_TOKEN_MISSING",
-            AuthErrorCode::TokenInvalid => "AUTH_TOKEN_INVALID",
-            AuthErrorCode::TokenExpired => "AUTH_TOKEN_EXPIRED",
-            AuthErrorCode::Unauthorized => "AUTH_UNAUTHORIZED",
-            AuthErrorCode::SignatureInvalid => "AUTH_SIGNATURE_INVALID",
-            AuthErrorCode::AuthenticationRequired => "AUTHENTICATION_REQUIRED",
-            AuthErrorCode::RateLimitExceeded => "RATE_LIMIT_EXCEEDED",
+            Self::TokenMissing => "AUTH_TOKEN_MISSING",
+            Self::TokenInvalid => "AUTH_TOKEN_INVALID",
+            Self::TokenExpired => "AUTH_TOKEN_EXPIRED",
+            Self::Unauthorized => "AUTH_UNAUTHORIZED",
+            Self::SignatureInvalid => "AUTH_SIGNATURE_INVALID",
+            Self::AuthenticationRequired => "AUTHENTICATION_REQUIRED",
+            Self::RateLimitExceeded => "RATE_LIMIT_EXCEEDED",
         }
     }
 
     pub fn http_status(&self) -> StatusCode {
         match self {
-            AuthErrorCode::Unauthorized => StatusCode::FORBIDDEN,
+            Self::Unauthorized => StatusCode::FORBIDDEN,
             _ => StatusCode::UNAUTHORIZED,
         }
     }
@@ -46,22 +51,16 @@ impl AuthErrorCode {
 pub enum AuthError {
     #[error("Authentication token missing")]
     MissingToken,
-
     #[error("Authentication token expired")]
     ExpiredToken,
-
     #[error("Invalid token signature")]
     InvalidSignature,
-
     #[error("Invalid authentication token: {0}")]
     InvalidToken(String),
-
     #[error("Unauthorized: insufficient permissions")]
     Unauthorized(String),
-
     #[error("Authentication required")]
     AuthenticationRequired,
-
     #[error("Rate limit exceeded")]
     RateLimitExceeded,
 }
@@ -69,28 +68,28 @@ pub enum AuthError {
 impl AuthError {
     pub fn code(&self) -> AuthErrorCode {
         match self {
-            AuthError::MissingToken => AuthErrorCode::TokenMissing,
-            AuthError::ExpiredToken => AuthErrorCode::TokenExpired,
-            AuthError::InvalidSignature => AuthErrorCode::SignatureInvalid,
-            AuthError::InvalidToken(_) => AuthErrorCode::TokenInvalid,
-            AuthError::Unauthorized(_) => AuthErrorCode::Unauthorized,
-            AuthError::AuthenticationRequired => AuthErrorCode::AuthenticationRequired,
-            AuthError::RateLimitExceeded => AuthErrorCode::RateLimitExceeded,
+            Self::MissingToken => AuthErrorCode::TokenMissing,
+            Self::ExpiredToken => AuthErrorCode::TokenExpired,
+            Self::InvalidSignature => AuthErrorCode::SignatureInvalid,
+            Self::InvalidToken(_) => AuthErrorCode::TokenInvalid,
+            Self::Unauthorized(_) => AuthErrorCode::Unauthorized,
+            Self::AuthenticationRequired => AuthErrorCode::AuthenticationRequired,
+            Self::RateLimitExceeded => AuthErrorCode::RateLimitExceeded,
         }
     }
 }
 
-impl ResponseError for AuthError {
-    fn status_code(&self) -> StatusCode {
-        self.code().http_status()
-    }
-
-    fn error_response(&self) -> HttpResponse {
+impl IntoResponse for AuthError {
+    fn into_response(self) -> Response {
         let code = self.code();
-        HttpResponse::build(code.http_status()).json(serde_json::json!({
-            "success": false,
-            "code": code.as_str(),
-            "error": self.to_string()
-        }))
+        (
+            code.http_status(),
+            Json(json!({
+                "success": false,
+                "code": code.as_str(),
+                "error": self.to_string()
+            })),
+        )
+            .into_response()
     }
 }

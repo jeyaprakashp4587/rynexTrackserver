@@ -9,24 +9,33 @@ mod services;
 mod socket;
 mod state;
 
-use std::io;
-
-use actix_web::{middleware::Logger, web, App, HttpServer};
+use std::{io, net::SocketAddr};
 
 use crate::config::Settings;
 use crate::state::AppState;
 
-#[actix_web::main]
+#[tokio::main]
 async fn main() -> io::Result<()> {
     dotenvy::dotenv().ok();
-    env_logger::init_from_env(env_logger::Env::default().default_filter_or("info"));
+
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .init();
 
     let settings = Settings::from_env();
-    let bind_addr = (settings.host.clone(), settings.port);
+    let bind_addr = SocketAddr::new(
+        settings.host.parse().map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid HOST: {error}"))
+        })?,
+        settings.port,
+    );
 
     let state = AppState::build(settings)
         .await
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?;
 
     services::subscriber::spawn(
         state.redis_client.clone(),
@@ -34,17 +43,35 @@ async fn main() -> io::Result<()> {
         state.settings.redis.clone(),
     );
 
-    let data = web::Data::new(state);
+    let app = app::router(state);
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    tracing::info!(address = %bind_addr, "Rynex live tracking server listening");
 
-    log::info!("listening on {}:{}", bind_addr.0, bind_addr.1);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+}
 
-    HttpServer::new(move || {
-        App::new()
-            .app_data(data.clone())
-            .wrap(Logger::default())
-            .configure(app::configure)
-    })
-    .bind(bind_addr)?
-    .run()
-    .await
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("received Ctrl+C"),
+        _ = terminate => tracing::info!("received SIGTERM"),
+    }
 }
