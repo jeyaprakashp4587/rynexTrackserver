@@ -1,0 +1,43 @@
+name: Rust live tracking CI
+
+on:
+  push:
+    paths:
+      - "rust-liveTracking-server/**"
+      - ".github/workflows/rust-live-tracking-ci.yml"
+  pull_request:
+    paths:
+      - "rust-liveTracking-server/**"
+      - ".github/workflows/rust-live-tracking-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-liveTracking-server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-liveTracking-server
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Compile all targets
+        run: cargo check --all-targets
+
+      - name: Run tests
+        run: cargo test --all-targets
