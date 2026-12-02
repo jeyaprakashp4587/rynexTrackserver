@@ -23,11 +23,12 @@ impl SocketConfig {
                 .unwrap_or(default)
         };
 
-        let positive_usize = |key: &str, default: usize| {
+        let bounded_usize = |key: &str, default: usize, maximum: usize| {
             env::var(key)
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok())
                 .filter(|value| *value > 0)
+                .map(|value| value.min(maximum))
                 .unwrap_or(default)
         };
 
@@ -35,11 +36,11 @@ impl SocketConfig {
             heartbeat_interval: Duration::from_secs(secs("WS_HEARTBEAT_SECS", 5)),
             client_timeout: Duration::from_secs(secs("WS_CLIENT_TIMEOUT_SECS", 20)),
             // A bounded queue prevents a slow mobile network from consuming unbounded RAM.
-            outbound_queue_capacity: positive_usize("WS_OUTBOUND_QUEUE_CAPACITY", 8),
+            outbound_queue_capacity: bounded_usize("WS_OUTBOUND_QUEUE_CAPACITY", 8, 64),
             // Hard cap protects file descriptors, task state and per-socket buffers.
-            max_connections: positive_usize("WS_MAX_CONNECTIONS", 512),
+            max_connections: bounded_usize("WS_MAX_CONNECTIONS", 512, 2048),
             // Bounds the number of concurrent Redis write/publish operations spawned by GPS events.
-            max_inflight_location_jobs: positive_usize("WS_MAX_INFLIGHT_LOCATION_JOBS", 64),
+            max_inflight_location_jobs: bounded_usize("WS_MAX_INFLIGHT_LOCATION_JOBS", 64, 256),
         }
     }
 }
