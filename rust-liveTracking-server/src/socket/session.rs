@@ -3,7 +3,8 @@ use std::time::Duration;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures::{SinkExt, StreamExt};
 use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender},
+    sync::mpsc::{Receiver, Sender},
+    sync::OwnedSemaphorePermit,
     time::{Instant, MissedTickBehavior},
 };
 use uuid::Uuid;
@@ -28,8 +29,10 @@ pub async fn run(
     mut auth: SessionAuth,
     session_id: Uuid,
     socket: WebSocket,
-    mut rx: UnboundedReceiver<String>,
-    tx: UnboundedSender<String>,
+    mut rx: Receiver<String>,
+    tx: Sender<String>,
+    // Keeping this permit in scope caps total live sockets. It is released on every exit path.
+    _connection_permit: OwnedSemaphorePermit,
 ) {
     let (mut sink, mut stream) = socket.split();
     let config = state.settings.socket.clone();
@@ -153,7 +156,7 @@ async fn handle_client_message(
     state: &AppState,
     auth: &mut SessionAuth,
     session_id: Uuid,
-    tx: &UnboundedSender<String>,
+    tx: &Sender<String>,
     text: &str,
 ) -> Result<Option<String>, AuthError> {
     let msg = match serde_json::from_str::<ClientMessage>(text) {
@@ -222,6 +225,14 @@ async fn handle_client_message(
                     Ok(Some(ServerEvent::Connected { user_id }.to_json()))
                 }
                 ClientMessage::Typed(TypedClientMessage::JoinTrip { trip_id }) => {
+                    // Authorize once when joining. Subsequent GPS packets use the local
+                    // membership check below, avoiding two Redis reads per location update.
+                    if !validate_driver_trip_assignment(state, user_id, &trip_id).await {
+                        return Err(AuthError::Unauthorized(
+                            "Driver is not assigned to the specified trip, or assignment could not be verified".into(),
+                        ));
+                    }
+
                     if state.rooms.join_trip(&trip_id, user_id) {
                         state.metrics.trip_join();
                         Ok(Some(ServerEvent::TripJoined { trip_id: &trip_id }.to_json()))
@@ -251,18 +262,27 @@ async fn handle_client_message(
                         return Err(AuthError::InvalidToken("Invalid location coordinates".into()));
                     }
 
-                    if let Some(trip_id) = trip_id.as_deref() {
-                        let assigned = validate_driver_trip_assignment(state, user_id, trip_id).await;
-                        if !assigned {
+                    if let Some(ref trip_id) = trip_id {
+                        if !state.rooms.is_user_in_trip(trip_id, user_id) {
                             return Err(AuthError::Unauthorized(
-                                "Driver is not assigned to the specified trip, or assignment could not be verified".into(),
+                                "Join and authorize the trip before publishing its location".into(),
                             ));
                         }
                     }
 
+                    // Do not spawn unlimited tasks under GPS bursts. If all worker
+                    // permits are occupied, reject this update so the client can retry
+                    // on its next GPS tick; older coordinates are not queued in RAM.
+                    let job_permit = state.location_slots.clone()
+                        .try_acquire_owned()
+                        .map_err(|_| AuthError::RateLimitExceeded)?;
+
                     let timestamp = time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
                     let state = state.clone();
                     tokio::spawn(async move {
+                        // The permit is intentionally held until Redis publish + HSET finish.
+                        let _job_permit = job_permit;
+
                         if let Some(trip_id) = trip_id {
                             let update = crate::models::LocationUpdate {
                                 trip_id: Some(trip_id.clone()),
@@ -291,7 +311,11 @@ async fn handle_client_message(
     }
 }
 
-
+/// Assignment is checked at trip-join time, not for every GPS message. Redis
+/// errors fail closed. NOTE: the trip_data fallback currently recursively looks
+/// for the exact driver ID string because the canonical JSON schema is not yet
+/// documented in this repository; replace this fallback with explicit fields
+/// once the Node backend's stored trip schema is confirmed.
 async fn validate_driver_trip_assignment(
     state: &AppState,
     driver_user_id: &str,
