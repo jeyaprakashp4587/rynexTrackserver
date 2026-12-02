@@ -12,7 +12,7 @@ use crate::{
     errors::AppError,
     models::LocationUpdate,
     services::publisher,
-    socket::session::validate_driver_trip_assignment,
+    socket::session::ensure_driver_trip_assignment,
     state::AppState,
 };
 
