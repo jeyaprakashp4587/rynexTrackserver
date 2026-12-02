@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use dashmap::DashMap;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{Sender, TrySendError};
 use uuid::Uuid;
 
-pub type SessionSender = UnboundedSender<String>;
+/// Every session has a finite outbound buffer. A slow client cannot grow server
+/// memory indefinitely; saturated queues drop this best-effort event instead.
+pub type SessionSender = Sender<String>;
 
 #[derive(Default)]
 pub struct RoomManager {
@@ -39,6 +41,7 @@ impl RoomManager {
                 .remove_if(user_id, |_, sessions| sessions.is_empty())
                 .is_some()
         {
+            // Remove room membership only after the user's final device/session disconnects.
             self.trip_rooms.retain(|_, members| {
                 members.remove(user_id);
                 !members.is_empty()
@@ -61,6 +64,15 @@ impl RoomManager {
         true
     }
 
+    /// Location messages are accepted only for trips this authenticated user
+    /// has already joined (the join path performs the Redis assignment check).
+    /// This avoids a Redis GET on every GPS packet.
+    pub fn is_user_in_trip(&self, trip_id: &str, user_id: &str) -> bool {
+        self.trip_rooms
+            .get(trip_id)
+            .is_some_and(|members| members.contains(user_id))
+    }
+
     pub fn leave_trip(&self, trip_id: &str, user_id: &str) {
         if let Some(mut members) = self.trip_rooms.get_mut(trip_id) {
             members.remove(user_id);
@@ -69,14 +81,29 @@ impl RoomManager {
     }
 
     pub fn send_to_user(&self, user_id: &str, payload: &str) {
+        let mut stale_sessions = Vec::new();
+
         if let Some(sessions) = self.user_rooms.get(user_id) {
-            for tx in sessions.values() {
-                let _ = tx.send(payload.to_string());
+            for (session_id, tx) in sessions.iter() {
+                match tx.try_send(payload.to_owned()) {
+                    Ok(()) => {}
+                    // Full means the consumer is behind. For live tracking, a newer
+                    // location is more useful than replaying a stale backlog.
+                    Err(TrySendError::Full(_)) => {}
+                    // Closed means the session task has exited; clean it up below.
+                    Err(TrySendError::Closed(_)) => stale_sessions.push(*session_id),
+                }
             }
+        }
+
+        for session_id in stale_sessions {
+            self.leave_user(user_id, session_id);
         }
     }
 
     pub fn broadcast_trip(&self, trip_id: &str, payload: &str) {
+        // Clone the small recipient list before sending so no DashMap shard lock
+        // is held while per-user queues are accessed.
         let members: Vec<String> = match self.trip_rooms.get(trip_id) {
             Some(members) => members.iter().cloned().collect(),
             None => return,
@@ -89,5 +116,26 @@ impl RoomManager {
 
     pub fn trip_room_count(&self) -> usize {
         self.trip_rooms.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn bounded_session_queue_does_not_block_broadcast() {
+        let rooms = RoomManager::new();
+        let user_id = "driver-1";
+        let session_id = Uuid::new_v4();
+        let (tx, mut rx) = mpsc::channel(1);
+
+        rooms.join_user(user_id, session_id, tx);
+        rooms.send_to_user(user_id, "first");
+        rooms.send_to_user(user_id, "second");
+
+        assert_eq!(rx.recv().await.as_deref(), Some("first"));
+        assert!(rx.try_recv().is_err());
     }
 }
