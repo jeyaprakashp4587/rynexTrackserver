@@ -1,9 +1,10 @@
-use redis::AsyncCommands;
-
 use crate::errors::AppError;
 use crate::models::{LocationUpdate, ServerEvent, VehicleLocationUpdate};
 use crate::state::AppState;
 
+/// Publish one validated trip update to Redis Pub/Sub. The shared
+/// ConnectionManager is cloned cheaply; we do not create a new TCP connection
+/// for every GPS packet.
 pub async fn publish_location(state: &AppState, update: &LocationUpdate) -> Result<i64, AppError> {
     let started = std::time::Instant::now();
 
@@ -16,22 +17,20 @@ pub async fn publish_location(state: &AppState, update: &LocationUpdate) -> Resu
     let channel = state.settings.redis.trip_channel(trip_id);
     let payload = ServerEvent::TripLocation(update).to_json();
 
-    let mut conn = state.publisher.clone();
-    let receivers: i64 = conn.publish(channel, payload).await?;
+    let mut connection = state.publisher.clone();
+    let receivers: i64 = redis::cmd("PUBLISH")
+        .arg(channel)
+        .arg(payload)
+        .query_async(&mut connection)
+        .await?;
+
     state.metrics.broadcast_observe(started.elapsed());
-
-    let elapsed = started.elapsed();
-    let latency = elapsed.as_secs_f64() * 1000.0; // Convert to milliseconds
-    let status = "success";
-
-    // Record the latency and status to your monitoring system here
-    // For example, using a metrics crate or sending a custom event to your monitoring service
-
-    log::info!("Published location update: trip_id={}, receivers={}, latency={:.2}ms, status={}", trip_id, receivers, latency, status);
-
     Ok(receivers)
 }
 
+/// Store only the latest known location for a vehicle. This is an HSET (not a
+/// historical write); durable route history belongs in a separate persistence
+/// pipeline so GPS traffic does not turn Redis into an unbounded event log.
 pub async fn store_vehicle_location(
     state: &AppState,
     vehicle_id: &str,
@@ -40,15 +39,6 @@ pub async fn store_vehicle_location(
     lon: f64,
     time: &str,
 ) -> Result<i64, AppError> {
-    log::info!(
-        "storing vehicle location from driver {} for vehicle {}: lat={}, lon={}, time={}",
-        driver_id,
-        vehicle_id,
-        lat,
-        lon,
-        time
-    );
-
     let update = VehicleLocationUpdate {
         vehicle_id: vehicle_id.to_string(),
         driver_id: driver_id.to_string(),
@@ -59,7 +49,8 @@ pub async fn store_vehicle_location(
     update.validate()?;
 
     let key = state.settings.redis.vehicle_key(vehicle_id);
-    let mut conn = state.redis_client.get_multiplexed_async_connection().await?;
+    let mut connection = state.publisher.clone();
+
     let _: () = redis::cmd("HSET")
         .arg(&key)
         .arg("vehicleId")
@@ -72,17 +63,8 @@ pub async fn store_vehicle_location(
         .arg(update.lon)
         .arg("updatedAt")
         .arg(&update.time)
-        .query_async(&mut conn)
+        .query_async(&mut connection)
         .await?;
-
-    log::info!(
-        "stored vehicle location in redis: key={}, vehicleId={}, driverId={}, lat={}, lon={}",
-        key,
-        update.vehicle_id,
-        update.driver_id,
-        update.lat,
-        update.lon,
-    );
 
     Ok(1)
 }
