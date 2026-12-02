@@ -10,7 +10,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    auth::{validate_driver_role, verify_jwt, AuthError, AuthErrorCode, RateLimiter},
+    auth::{verify_jwt, AuthError, AuthErrorCode, RateLimiter},
     models::{ClientMessage, ServerEvent, TypedClientMessage},
     state::AppState,
 };
@@ -19,7 +19,6 @@ pub enum SessionAuth {
     Unauthenticated { deadline: Instant },
     Authenticated {
         user_id: String,
-        role: String,
         exp_instant: Instant,
     },
 }
@@ -183,18 +182,16 @@ async fn handle_client_message(
                 state.settings.auth.jwt_issuer.as_deref(),
                 state.settings.auth.jwt_audience.as_deref(),
             )?;
-            validate_driver_role(&claims)?;
 
             let user_id = claims.user_id.clone();
-            let role = claims.role.clone();
             let exp_instant = Instant::now()
                 + Duration::from_secs(claims.seconds_until_expiration());
 
             state.rooms.join_user(&user_id, session_id, tx.clone());
-            *auth = SessionAuth::Authenticated { user_id: user_id.clone(), role, exp_instant };
+            *auth = SessionAuth::Authenticated { user_id: user_id.clone(), exp_instant };
             Ok(Some(ServerEvent::Connected { user_id: &user_id }.to_json()))
         }
-        SessionAuth::Authenticated { user_id, role, exp_instant } => {
+        SessionAuth::Authenticated { user_id, exp_instant } => {
             match msg {
                 ClientMessage::AuthEnvelope { auth } => {
                     let claims = verify_jwt(
@@ -203,7 +200,6 @@ async fn handle_client_message(
                         state.settings.auth.jwt_issuer.as_deref(),
                         state.settings.auth.jwt_audience.as_deref(),
                     )?;
-                    validate_driver_role(&claims)?;
                     if claims.user_id != *user_id {
                         return Err(AuthError::Unauthorized("Token subject cannot change during a socket session".into()));
                     }
@@ -249,10 +245,6 @@ async fn handle_client_message(
                 ClientMessage::Typed(TypedClientMessage::VehicleLocation {
                     vehicle_id, trip_id, location, lat, lon, time, ..
                 }) => {
-                    if !matches!(role.trim().to_ascii_uppercase().as_str(), "DRIVER" | "ADMIN") {
-                        return Err(AuthError::Unauthorized("Only drivers are allowed to publish vehicle locations".into()));
-                    }
-
                     let driver_id = user_id.clone();
                     let latitude = location.as_ref().map(|point| point.lat).or(lat)
                         .ok_or_else(|| AuthError::InvalidToken("Missing latitude".into()))?;
