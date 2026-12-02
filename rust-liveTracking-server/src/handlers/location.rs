@@ -1,15 +1,51 @@
 use std::time::Instant;
 
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    extract::State,
+    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    Json,
+};
 use serde_json::{json, Value};
 
-use crate::{errors::AppError, models::LocationUpdate, services::publisher, state::AppState};
+use crate::{
+    auth::{validate_driver_role, verify_jwt, AuthError},
+    errors::AppError,
+    models::LocationUpdate,
+    services::publisher,
+    socket::session::validate_driver_trip_assignment,
+    state::AppState,
+};
 
 pub async fn update_vehicle_location(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(update): Json<LocationUpdate>,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let started = Instant::now();
+
+    // This legacy HTTP endpoint is now authenticated. Never trust driverId from
+    // the request body as identity; the signed JWT is the source of truth.
+    let token = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(AuthError::MissingToken)?;
+    let claims = verify_jwt(
+        token,
+        &state.settings.auth.jwt_secret,
+        state.settings.auth.jwt_issuer.as_deref(),
+        state.settings.auth.jwt_audience.as_deref(),
+    )?;
+    validate_driver_role(&claims)?;
+
+    if update.resolved_driver_id() != Some(claims.user_id.as_str()) {
+        return Err(AuthError::Unauthorized("driverId must match the authenticated user".into()).into());
+    }
+
+    if let Some(trip_id) = update.trip_id.as_deref() {
+        if !validate_driver_trip_assignment(&state, &claims.user_id, trip_id).await {
+            return Err(AuthError::Unauthorized("driver is not assigned to this trip".into()).into());
+        }
+    }
 
     if let Err(error) = update.validate() {
         state.metrics.http_observe(started.elapsed(), true);
@@ -18,9 +54,9 @@ pub async fn update_vehicle_location(
 
     let trip_id = update.trip_id.clone();
     let vehicle_id = update.vehicle_id.clone();
-    let driver_id = update.driver_id.clone();
-    let lat = update.resolved_lat().unwrap_or_default();
-    let lon = update.resolved_lon().unwrap_or_default();
+    let driver_id = claims.user_id;
+    let lat = update.resolved_lat().ok_or_else(|| AppError::BadRequest("lat is required".into()))?;
+    let lon = update.resolved_lon().ok_or_else(|| AppError::BadRequest("lon is required".into()))?;
     let time = update.resolved_time().unwrap_or("0").to_string();
 
     let receivers = if update.has_trip() {
@@ -29,7 +65,7 @@ pub async fn update_vehicle_location(
         0
     };
 
-    if let (Some(vehicle_id), Some(driver_id)) = (vehicle_id, driver_id) {
+    if let Some(vehicle_id) = vehicle_id {
         publisher::store_vehicle_location(&state, &vehicle_id, &driver_id, lat, lon, &time).await?;
     }
 
