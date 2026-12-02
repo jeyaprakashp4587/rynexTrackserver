@@ -9,7 +9,7 @@ use crate::{
     auth::{validate_driver_role, verify_jwt, AuthError},
     errors::AppError,
     models::{ServerEvent, TripRoomRequest},
-    socket::session::validate_driver_trip_assignment,
+    socket::session::ensure_driver_trip_assignment,
     state::AppState,
 };
 
