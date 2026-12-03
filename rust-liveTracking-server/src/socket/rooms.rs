@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dashmap::DashMap;
-use tokio::sync::mpsc::{Sender, TrySendError};
+use tokio::sync::mpsc::{error::TrySendError, Sender};
 use uuid::Uuid;
 
 /// Every session has a finite outbound buffer. A slow client cannot grow server

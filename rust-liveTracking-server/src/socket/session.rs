@@ -213,7 +213,6 @@ async fn handle_client_message(
                         state.settings.auth.jwt_issuer.as_deref(),
                         state.settings.auth.jwt_audience.as_deref(),
                     )?;
-                    validate_driver_role(&claims)?;
                     if claims.user_id != *user_id {
                         return Err(AuthError::Unauthorized("Token subject cannot change during a socket session".into()));
                     }
