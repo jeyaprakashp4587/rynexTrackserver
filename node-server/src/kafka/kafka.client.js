@@ -11,7 +11,14 @@ import {
 } from "./kafka.config.js";
 
 const kafka = KAFKA_ENABLED
-  ? new Kafka({ clientId: CLIENT_ID, brokers: BROKERS, ssl: SSL, sasl: SASL })
+  ? new Kafka({
+      clientId: CLIENT_ID,
+      brokers: BROKERS,
+      ssl: SSL,
+      sasl: SASL,
+      connectionTimeout: 10000,
+      authenticationTimeout: 10000,
+    })
   : null;
 
 export const requireKafka = () => {

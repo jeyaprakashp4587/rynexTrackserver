@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+
 const env = process.env;
 
 const toInt = (value, fallback) => {
@@ -19,13 +22,7 @@ const normalizeBrokers = (raw) =>
 const DEFAULT_TOPICS = {
   TRIP: "trip-events",
   DRIVER: "driver-events",
-  COMPANY: "company-events",
-  PAYMENT: "payment-events",
-  FLEET: "fleet-events",
   VEHICLE: "vehicle-events",
-  NOTIFICATION: "notifications-events",
-  INVOICE: "invoices-events",
-  PROOF: "proofs-events",
 };
 
 export const KAFKA_ENABLED = String(env.KAFKA_ENABLED).toLowerCase() === "true";
@@ -34,7 +31,21 @@ export const CLIENT_ID = env.KAFKA_CLIENT_ID || "rynzo-api";
 
 export const BROKERS = normalizeBrokers(env.KAFKA_BROKERS || "localhost:9092");
 
-export const SSL = String(env.KAFKA_SSL).toLowerCase() === "true";
+export const SSL =
+  String(env.KAFKA_SSL).toLowerCase() === "true"
+    ? (() => {
+        if (!env.KAFKA_CA_FILE) {
+          throw new Error("KAFKA_CA_FILE is required when KAFKA_SSL=true");
+        }
+
+        const caPath = path.resolve(process.cwd(), env.KAFKA_CA_FILE);
+
+        return {
+          rejectUnauthorized: true,
+          ca: [fs.readFileSync(caPath, "utf8")],
+        };
+      })()
+    : false;
 
 export const SASL = env.KAFKA_SASL_USERNAME
   ? {
