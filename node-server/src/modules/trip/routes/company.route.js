@@ -5,6 +5,7 @@ import {
   getCompanyTripDetails,
   listCompanyActiveTrips,
   listCompanyRoutes,
+  updateReceipientStatus,
 } from "../controller/company/company.route.controller.js";
 import {
   addCompanyRunStops,
