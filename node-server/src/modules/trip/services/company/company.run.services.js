@@ -2,10 +2,13 @@ import * as runRepo from "../../repositories/company/company.run.repositories.js
 import * as tripPublisher from "../../events/trip.publisher.js";
 import { sendMessage } from "../../../../kafka/index.js";
 import { TOPICS } from "../../../../kafka/kafka.config.js";
+import { redisService } from "../../../../Redis/redis.service.js";
 import {
   TERMINAL_STOP_STATUSES,
   TRIP_STATUS,
+  TRIP_TYPE,
 } from "../../constants/shared/trip.constants.js";
+import { TRIP_REDIS_KEYS } from "../../constants/shared/trip.redis.keys.js";
 import { COMPANY_ROUTE_INACTIVE_STATUSES } from "../../constants/company/company.constants.js";
 import {
   COMPANY_ERRORS,
@@ -64,6 +67,39 @@ import { toOptionalObjectId } from "../../utils/shared/objectId.js";
 import { parseStopProgress } from "../../utils/shared/parseStopProgress.js";
 import { requireTripId, requireUserId } from "../../utils/shared/requireIds.js";
 
+const cacheActiveCompanyRun = async (runTrip) => {
+  if (!runTrip?._id || runTrip.isTripEnded) return;
+
+  const active = findActiveAssignment(runTrip);
+  const activeDriverUserId = String(
+    runTrip.activeDriverUserId || active?.userId || ""
+  );
+  const activeVehicleId = String(
+    runTrip.activeVehicleId || active?.vehicleId || ""
+  );
+
+  await redisService.set(
+    `${TRIP_REDIS_KEYS.TRIP_DATA}${runTrip._id}`,
+    {
+      tripId: String(runTrip._id),
+      companyRouteId: String(runTrip.companyRouteId || ""),
+      runId: runTrip.runId || null,
+      tripType: TRIP_TYPE.COMPANY,
+      status: runTrip.status,
+      isTripEnded: Boolean(runTrip.isTripEnded),
+      activeDriverUserId,
+      activeVehicleId,
+      recipients: (runTrip.recipients || []).map((r) => ({
+        userId: String(r.userId || ""),
+        vehicleId: String(r.vehicleId || ""),
+        status: r.status,
+      })),
+      startedAt: runTrip.startedAt || new Date().toISOString(),
+    },
+    null
+  );
+};
+
 export const listDriverRoutes = async (userId, vehicleId) =>
   runRepo.findDriverCompanyRoutes(
     requireUserId(userId),
@@ -79,6 +115,7 @@ export const startRun = async ({ userId, params, body }) => {
 
   if (replay) {
     await healRunStops(replay);
+    await cacheActiveCompanyRun(replay);
     return buildStartResult(replay);
   }
 
@@ -120,6 +157,7 @@ export const startRun = async ({ userId, params, body }) => {
     const recovered = await recoverStartConflict(error, context);
 
     await healRunStops(recovered);
+    await cacheActiveCompanyRun(recovered);
 
     return buildStartResult(recovered);
   }
@@ -134,6 +172,7 @@ export const startRun = async ({ userId, params, body }) => {
     recipientId: standing.userId,
     status: TRIP_STATUS.ACCEPTED,
   });
+  await cacheActiveCompanyRun(runTrip);
   await tripPublisher.publishTripStarted(
     buildRunStartedData({ trip: runTrip, assignment })
   );
@@ -207,6 +246,7 @@ export const endRun = async ({ userId, tripId, body }) => {
   }
 
   if (runTrip.isTripEnded) {
+    await clearTripLocation({ tripId: id, driverUserId });
     return {
       message: COMPANY_RESPONSES.RUN_ENDED,
       trip: buildRunSummary(runTrip),
@@ -342,6 +382,7 @@ export const handoverRun = async ({ userId, tripId, body }) => {
   });
 
   await clearDriverLocation(active.userId);
+  await cacheActiveCompanyRun(updated);
 
   await tripPublisher.publishTripHandover(
     buildRunHandoverData({

@@ -353,6 +353,34 @@ async fn validate_driver_trip_assignment(
     // Reuse the process-wide connection manager; avoid opening a Redis connection
     // for each cache miss or reconnecting driver.
     let mut connection = state.publisher.clone();
+    let trip_key = format!("trip_data:{trip_id}");
+
+    match redis::cmd("GET")
+        .arg(&trip_key)
+        .query_async::<Option<String>>(&mut connection)
+        .await
+    {
+        Ok(Some(raw)) => {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let ended = value
+                    .get("isTripEnded")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let active_driver = value
+                    .get("activeDriverUserId")
+                    .and_then(serde_json::Value::as_str);
+
+                return !ended && active_driver == Some(driver_user_id);
+            }
+            return false;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::error!(%error, "cannot read trip_data from Redis");
+            return false;
+        }
+    }
+
     let driver_key = format!("driver:user:{driver_user_id}");
 
     let driver_json: Option<String> = match redis::cmd("GET")
