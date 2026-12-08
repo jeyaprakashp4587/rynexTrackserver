@@ -120,6 +120,13 @@ impl RoomManager {
     pub fn trip_room_count(&self) -> usize {
         self.trip_rooms.len()
     }
+
+    pub fn trip_members(&self, trip_id: &str) -> Vec<String> {
+        self.trip_rooms
+            .get(trip_id)
+            .map(|members| members.iter().cloned().collect())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

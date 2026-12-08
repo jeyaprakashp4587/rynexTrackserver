@@ -64,6 +64,16 @@ pub async fn update_vehicle_location(
     let lon = update.resolved_lon().ok_or_else(|| AppError::BadRequest("lon is required".into()))?;
     let time = update.resolved_time().unwrap_or("0").to_string();
 
+    tracing::info!(
+        driver_id = %driver_id,
+        vehicle_id = ?vehicle_id,
+        trip_id = ?trip_id,
+        lat,
+        lon,
+        time = %time,
+        "location received via http"
+    );
+
     let receivers = if update.has_trip() {
         publisher::publish_location(&state, &update).await?
     } else {

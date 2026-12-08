@@ -230,6 +230,14 @@ async fn handle_client_message(
 
                     if state.rooms.join_trip(&trip_id, user_id) {
                         state.metrics.trip_join();
+                        let joined_users = state.rooms.trip_members(&trip_id);
+                        tracing::info!(
+                            %trip_id,
+                            %user_id,
+                            joined_count = joined_users.len(),
+                            ?joined_users,
+                            "user joined trip room"
+                        );
                         Ok(Some(ServerEvent::TripJoined { trip_id: &trip_id }.to_json()))
                     } else {
                         Ok(None)
@@ -238,6 +246,14 @@ async fn handle_client_message(
                 ClientMessage::Typed(TypedClientMessage::LeaveTrip { trip_id }) => {
                     state.rooms.leave_trip(&trip_id, user_id);
                     state.metrics.trip_leave();
+                    let joined_users = state.rooms.trip_members(&trip_id);
+                    tracing::info!(
+                        %trip_id,
+                        %user_id,
+                        joined_count = joined_users.len(),
+                        ?joined_users,
+                        "user left trip room"
+                    );
                     Ok(Some(ServerEvent::TripLeft { trip_id: &trip_id }.to_json()))
                 }
                 ClientMessage::Typed(TypedClientMessage::Ping) => Ok(Some(r#"{"event":"pong"}"#.into())),
@@ -271,6 +287,15 @@ async fn handle_client_message(
                         .map_err(|_| AuthError::RateLimitExceeded)?;
 
                     let timestamp = time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+                    tracing::info!(
+                        %driver_id,
+                        %vehicle_id,
+                        trip_id = ?trip_id,
+                        lat = latitude,
+                        lon = longitude,
+                        time = %timestamp,
+                        "location received via websocket"
+                    );
                     let state = state.clone();
                     tokio::spawn(async move {
                         // The permit is intentionally held until Redis publish + HSET finish.
