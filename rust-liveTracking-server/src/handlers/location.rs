@@ -42,8 +42,10 @@ pub async fn update_vehicle_location(
         state.settings.auth.jwt_audience.as_deref(),
     )?;
 
-    if update.resolved_driver_id() != Some(claims.user_id.as_str()) {
-        return Err(AuthError::Unauthorized("driverId must match the authenticated user".into()).into());
+    if let Some(body_driver_id) = update.resolved_driver_id() {
+        if body_driver_id != claims.user_id {
+            return Err(AuthError::Unauthorized("driverId must match the authenticated user".into()).into());
+        }
     }
 
     if let Some(trip_id) = update.trip_id.as_deref() {

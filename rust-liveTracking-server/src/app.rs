@@ -8,6 +8,8 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(handlers::health::health))
         .route("/metrics", get(handlers::metrics::metrics))
         .route("/connect", get(handlers::connect::connect))
+        .route("/join-trip", post(handlers::trip::join_trip))
+        .route("/leave-trip", post(handlers::trip::leave_trip))
         .route(
             "/update-vehicle-location",
             post(handlers::location::update_vehicle_location),
