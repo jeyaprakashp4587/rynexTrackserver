@@ -67,13 +67,16 @@ pub async fn update_vehicle_location(
     let time = update.resolved_time().unwrap_or("0").to_string();
 
     tracing::info!(
+        transport = "http",
+        client = "mobile",
+        event = "updateVehicleLocation",
         driver_id = %driver_id,
         vehicle_id = ?vehicle_id,
         trip_id = ?trip_id,
         lat,
         lon,
         time = %time,
-        "location received via http"
+        "incoming vehicle location"
     );
 
     let receivers = if update.has_trip() {

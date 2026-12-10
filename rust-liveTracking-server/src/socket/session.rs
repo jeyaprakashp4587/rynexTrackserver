@@ -223,6 +223,13 @@ async fn handle_client_message(
                     // Authorize once when joining. Subsequent GPS packets use the local
                     // membership check below, avoiding two Redis reads per location update.
                     if !ensure_driver_trip_assignment(state, user_id, &trip_id).await {
+                        tracing::warn!(
+                            client = "kotlin",
+                            event = "joinTrip",
+                            %user_id,
+                            %trip_id,
+                            "driver trip assignment rejected"
+                        );
                         return Err(AuthError::Unauthorized(
                             "Driver is not assigned to the specified trip, or assignment could not be verified".into(),
                         ));
@@ -288,13 +295,16 @@ async fn handle_client_message(
 
                     let timestamp = time.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
                     tracing::info!(
-                        %driver_id,
-                        %vehicle_id,
+                        transport = "websocket",
+                        client = "kotlin",
+                        event = "vehicleLocation",
+                        driver_id = %driver_id,
+                        vehicle_id = %vehicle_id,
                         trip_id = ?trip_id,
                         lat = latitude,
                         lon = longitude,
                         time = %timestamp,
-                        "location received via websocket"
+                        "incoming vehicle location"
                     );
                     let state = state.clone();
                     tokio::spawn(async move {
